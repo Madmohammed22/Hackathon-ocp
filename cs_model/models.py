@@ -53,6 +53,8 @@ class SklearnCs(ClientMean):
         x = table[self.features]
         self.medians_ = x.median()
         self.ranges_ = x.agg(["min", "max"]).T
+        self.client_ranges_ = x.groupby(table.client).agg(["min", "max"])
+        self.within_sd_ = (x - x.groupby(table.client).transform("mean")).std()
         if self.pooled:
             self.estimator_ = self.make_estimator().fit(x, target)
         else:
@@ -83,8 +85,12 @@ class RidgeCs(SklearnCs):
 
     @property
     def coef_(self) -> pd.Series:
-        """Effect on Cs of one standard deviation more of each element (pooled fit only)."""
-        return pd.Series(self.estimator_[-1].coef_, index=self.features)
+        """Effect on Cs of one within-client standard deviation more of each element (pooled fit only).
+
+        The pooled deviation would mix in differences between clients, up to 15 times larger.
+        """
+        slope = self.estimator_[-1].coef_ / self.estimator_[1].scale_
+        return pd.Series(slope, index=self.features) * self.within_sd_
 
 
 class LinearRef(SklearnCs):

@@ -11,6 +11,7 @@ Scope: pulp chemistry → Cs. The blend optimizer is a separate project that wil
 - **Chemistry helps in one period only.** July 2024 – Dec 2025: MAE 0.052, against 0.065 for the brief's reference and 0.067 for the client mean. July 2023 – June 2024: Ridge equals the client mean (0.033), meaning it found no usable signal.
 - The last known Cs is more accurate than every chemistry model in the recent period (0.025) and slightly more accurate in the earlier one (0.031).
 - **All of the gain comes from April 2025 onward**, after client 1's Cs jumped in February 2025. Quarter by quarter, Ridge equals the client mean until then. Part of the gain may be the model following that jump through slowly drifting elements.
+- **The date alone does almost as well.** The same Ridge given only the date scores 0.0547 in period B, against 0.0521 with the 13 elements and 0.0667 for the client mean. Predicted month-to-month changes do not track the actual ones (Spearman 0.01, 51 changes). Ranking pulps is not validated.
 - The honest status today is **"promising, not yet confirmed"**.
 
 ### Working rules taken from the context

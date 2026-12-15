@@ -23,7 +23,9 @@ def main(argv=None) -> int:
             profile = json.loads(Path(args.profile).read_text(encoding="utf-8"))
             result = predict_profile(profile, args.client)
             print(f"Cs {result['cs']:.3f}  (90% interval {result['lo']:.3f} to {result['hi']:.3f})")
-            print(f"For {args.client}, such intervals held the actual Cs in {result['coverage']:.0%} of past months.")
+            past = result["recent"]
+            print(f"Model record for {args.client}, last {past['months']} months: the actual Cs was inside the interval "
+                  f"given at the time in {past['held']}, and averaged {past['gap']:+.3f} from the prediction.")
             for warning in result["warnings"]:
                 print(f"warning: {warning}")
     except (ValueError, OSError) as error:

@@ -41,3 +41,10 @@ def add_intervals(pred: pd.DataFrame, level: float = 0.9, min_history: int = 10)
         width.append(past.quantile(level) if len(past) >= min_history else np.nan)
     out["lo"], out["hi"] = out.pred - width, out.pred + width
     return out
+
+
+def change_tracking(pred: pd.DataFrame) -> dict:
+    """Do predicted month-to-month moves follow the actual ones, inside each client?"""
+    moves = pred.sort_values(["client", "month"]).groupby("client")[["pred", "cs"]].diff().dropna()
+    return {"n": len(moves), "spearman": moves.pred.corr(moves.cs, method="spearman"),
+            "same_direction": float((np.sign(moves.pred) == np.sign(moves.cs)).mean())}

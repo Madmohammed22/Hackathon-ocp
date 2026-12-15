@@ -9,7 +9,7 @@ from sklearn.preprocessing import StandardScaler
 
 from . import figures
 from .clean import clean_chemistry, clean_cs
-from .evaluate import PERIOD_A, PERIOD_B, add_intervals, rolling_predict, scores
+from .evaluate import PERIOD_A, PERIOD_B, add_intervals, change_tracking, rolling_predict, scores
 from .features import A1_FEATURES, A2_FEATURES, E1, RATIO, build_bags, build_table
 from .gp import AggregateGP
 from .load import element_columns, load_chemistry, load_cs
@@ -21,6 +21,7 @@ MEANINGFUL = 0.001  # a smaller MAE difference is treated as no difference
 MIN_ANALYSES = 10
 MAIN = "Ridge, median"
 E11 = "Element 11 (%)"
+SHIFT = "2025-02"  # client 1's Cs jumped this month and stayed high
 
 
 def md(df: pd.DataFrame, digits: int = 3) -> str:
@@ -61,6 +62,7 @@ def build_report(out_dir) -> Path:
         "months only. Lower MAE (mean absolute error) is better. Period B was already inspected while the models "
         "were being designed, so it is **not an untouched test**.",
         _verdict(comparison),
+        _pulp_check(table, pred),
         _data(log, table),
         _dependency_map(chem),
         _model_section(comparison, load_cs(), chem),
@@ -97,8 +99,7 @@ def _verdict(comparison) -> str:
         f"- Better than Ridge by more than {MEANINGFUL} in both periods: {', '.join(better) if better else 'none'}.",
     ]
     if "Last value" in better:
-        lines.append("- The last known Cs is the best **forecast**, but it says nothing about the pulp, "
-                     "so it cannot compare pulp profiles.")
+        lines.append("- The last known Cs is the best **forecast**, but it says nothing about the pulp.")
     if not all(min(c.loc["Client mean", f"mae_{p}"], reference[f"mae_{p}"]) - main[f"mae_{p}"] > MEANINGFUL for p in "AB"):
         lines.append("- **Chemistry does not beat the simple references in both periods.** "
                      "The signal is promising but not confirmed.")
@@ -177,13 +178,34 @@ def _model_section(comparison, cs_raw, chem) -> str:
         md(pd.DataFrame(late, columns=["name", "n", "MAE", "bias"]), 4)])
 
 
-def _timing_section(table, pred) -> str:
-    """Ridge against the client mean, quarter by quarter."""
-    mean = rolling_predict(table, ClientMean, PERIOD_A[0], PERIOD_B[1])
-    quarter = pred.month.dt.asfreq("Q")
-    rows = pd.DataFrame({"quarter": quarter, "Client mean": (mean.pred - mean.cs).abs(), "Ridge": (pred.pred - pred.cs).abs()})
-    rows = rows.groupby("quarter").mean().reset_index()
+def _pulp_check(table, pred) -> str:
+    """Is the score due to the pulp, or would the date alone do as well?"""
+    recent = pred[pred.month >= PERIOD_B[0]]
+    ridge, date, mean = (scores(p)["mae"] for p in (
+        recent, rolling_predict(table.assign(date=table.month.dt.year * 12 + table.month.dt.month),
+                                lambda: RidgeCs(["date"]), *PERIOD_B), rolling_predict(table, ClientMean, *PERIOD_B)))
+    moves = change_tracking(recent)
+    rows = pd.DataFrame([("Client mean", mean), ("Date only, no chemistry", date), ("Ridge, 13 elements", ridge)],
+                        columns=["model", "MAE in period B"])
+    return "\n\n".join([
+        "## Does the model follow the pulp?",
+        "Not shown so far. The same model given **only the date** matches "
+        f"{(mean - date) / (mean - ridge):.0%} of the gain over the client mean.", md(rows, 4),
+        f"Predicted month-to-month changes do not track the actual ones either: Spearman {moves['spearman']:.2f}, same "
+        f"direction {moves['same_direction']:.0%} of the time ({moves['n']} changes in period B). "
+        "So using the model to rank pulps is **not validated**."])
+
+
+def _quarterly(mean, pred) -> pd.DataFrame:
+    """MAE per quarter; both predictions hold the same rows."""
+    rows = pd.DataFrame({"quarter": pred.month.dt.asfreq("Q"), "Client mean": (mean.pred - mean.cs).abs(),
+                         "Ridge": (pred.pred - pred.cs).abs()}).groupby("quarter").mean().reset_index()
     rows["Ridge gain"] = rows["Client mean"] - rows["Ridge"]
+    return rows
+
+
+def _timing_section(table, pred) -> str:
+    rows = _quarterly(rolling_predict(table, ClientMean, PERIOD_A[0], PERIOD_B[1]), pred)
     first = rows[rows["Ridge gain"] > MEANINGFUL].quarter.min()
     return "\n\n".join([
         "### When the gain appears",
@@ -193,7 +215,7 @@ def _timing_section(table, pred) -> str:
 
 
 def _importance_map(table, ridge, gains) -> str:
-    coef = ridge.coef_.rename("Cs change for +1 sd").rename_axis("element").reset_index()
+    coef = ridge.coef_.rename("Cs change for +1 sd within a client").rename_axis("element").reset_index()
     merged = gains.merge(coef, on="element").sort_values("gain_B", ascending=False)
     chosen = {p: forward_selection(table, A2_FEATURES, pd.Period(start, "M"))
               for p, start in (("A", PERIOD_A[0]), ("B", PERIOD_B[0]))}
@@ -265,10 +287,25 @@ def _coverage(pred):
 
 def _interval_section(pred) -> str:
     known, inside = _coverage(pred)
-    by_client = inside.groupby(known.client).mean()
-    detail = ", ".join(f"{c} {v:.0%}" for c, v in by_client.items())
+    since = known.month >= SHIFT
+    rows = pd.DataFrame([(c, *(f"{inside[(known.client == c) & part].sum()} of {((known.client == c) & part).sum()}"
+                               for part in (~since, since))) for c in sorted(known.client.unique())],
+                        columns=["client", f"before {SHIFT}", f"since {SHIFT}"])
     return (f"## Interval coverage\n\nThe 90% intervals contained the actual Cs in **{inside.mean():.0%}** of "
-            f"{len(known)} client-months ({detail}). Mean half-width: {((known.hi - known.lo) / 2).mean():.3f}.")
+            f"{len(known)} client-months. Mean half-width: {((known.hi - known.lo) / 2).mean():.3f}. The average hides "
+            f"client 1, whose Cs jumped in {SHIFT}:\n\n{md(rows)}")
+
+
+def _grade(links, gain) -> tuple:
+    """links: overall, same_year, first_half, second_half. gain: error added without the element, None if not measured."""
+    overall, same_year, first, second = links
+    stable = len(set(np.sign(links))) == 1
+    stability = "same sign throughout" if stable else "sign changes"
+    if gain is None:
+        return stability, "low (exploratory)", "none"
+    if stable and min(abs(first), abs(second)) >= 0.1 and abs(same_year) >= 0.3 and gain > MEANINGFUL:
+        return stability, "moderate", f"plant trial: {'lower' if overall > 0 else 'raise'}"
+    return stability, "low", "none"
 
 
 def _summary(chem, links, gains) -> str:
@@ -284,16 +321,13 @@ def _summary(chem, links, gains) -> str:
                 partner = f"{others.abs().idxmax()} ({others[others.abs().idxmax()]:+.2f})"
             else:
                 partner = "computed from Elements 4 and 1"
-            stable = len({np.sign(v) for v in (r.overall, r.same_year, r.first_half, r.second_half)}) == 1
-            strong = stable and min(abs(r.first_half), abs(r.second_half)) >= 0.1 and abs(r.same_year) >= 0.3
-            helps = axis == "A2" and gain.gain_B[r.element] > MEANINGFUL
-            validated = (f"B only ({gain.gain_B[r.element]:+.4f})" if helps else "none") if axis == "A2" else "not measured"
-            confidence = "moderate" if strong and (helps or axis == "A1") else "low"
-            action = f"plant trial: {'lower' if r.overall > 0 else 'raise'}" if confidence == "moderate" else "none"
+            gain_b = gain.gain_B[r.element] if axis == "A2" else None
+            stability, confidence, action = _grade([r.overall, r.same_year, r.first_half, r.second_half], gain_b)
+            validated = "not measured" if gain_b is None else f"B only ({gain_b:+.4f})" if gain_b > MEANINGFUL else "none"
             rows.append((label, r.element, "monthly median", partner, r.overall, validated,
-                         "same sign throughout" if stable else "sign changes", confidence, action,
+                         stability, confidence, action,
                          "new measured months; controlled trial"))
-    columns = ["axis", "element", "mapping", "strongest internal link", "link with Cs", "validated gain", "stability",
+    columns = ["axis", "element", "mapping", "strongest internal link", "link with Cs", "gain when tested", "stability",
                "confidence", "candidate action", "validation needed"]
     return ("## Summary by element\n\nActions are hypotheses to test at the plant, not recommendations to apply.\n\n"
             + md(pd.DataFrame(rows, columns=columns), 2))
@@ -305,6 +339,8 @@ def _model_card(table, comparison, pred) -> str:
     per_client = md(pd.DataFrame([(k[4:-2], c.loc[MAIN, k], c.loc[MAIN, k[:-1] + "B"]) for k in c
                                   if k.startswith("mae_Client") and k.endswith("_A")],
                                  columns=["client", "MAE A", "MAE B"]), 3)
+    late = (known.client == "Client01_Axe02") & (known.month >= SHIFT)
+    shifted = f"its interval held the actual Cs in {inside[late].sum()} of {late.sum()} months"
     return f"""# Model card: Cs from the pulp profile (Axis 02)
 
 **Model:** Ridge regression on 13 monthly medians, plus each client's mean Cs.
@@ -315,7 +351,7 @@ def _model_card(table, comparison, pred) -> str:
 - **Input:** one monthly profile (13 values) and a client: {', '.join(sorted(table.client.unique()))}.
 - A single analysis is accepted only as "a month entirely like this profile".
 - **Output:** expected monthly Cs in the Axis 02 unit, a 90% interval, and warnings.
-- **Warnings:** missing element, value outside the training range, unusual combination, unknown name.
+- **Warnings:** missing element, value outside the range seen for that client, unusual combination, unknown name.
 
 Expected names: {', '.join(A2_FEATURES)}
 
@@ -327,13 +363,16 @@ The 90% intervals held the actual value {inside.mean():.0%} of the time on {len(
 {per_client}
 
 ## Limits
+- **Ranking pulps is not validated.** With only the date and no chemistry, the same model does almost as well,
+  and its month-to-month changes do not track the actual ones.
 - Chemistry improves on the client mean only from April 2025, after client 1's Cs jumped in February. Part of the
   gain may be the model following that jump. See "When the gain appears" in the report.
-- The last known Cs forecasts better. Use this model to compare pulps, not to forecast next month.
+- The last known Cs forecasts better. Do not use this model to forecast next month.
 - The links are associations, not proven causes. Plant conditions are not in the data.
-- The interval has the same width for every client, although client 1 is much harder to predict.
+- The interval has the same width for every client, although client 1 has been much
+  harder to predict since its Cs jumped in February 2025: {shifted}.
 
 ## Allowed use
-Ranking pulp profiles inside the observed range, as candidates for a plant trial.
-Not for automatic control, contracts, Axis 01, or clients that are not listed above.
+Exploration: choosing questions and plant trials to discuss with OCP.
+Not for choosing between pulps, automatic control, contracts, Axis 01, or clients that are not listed above.
 """

@@ -41,7 +41,8 @@ Tests that need the Excel files are skipped if the files are missing.
 ## Read before using the results
 
 - Chemistry improves on the client average only from April 2025, after client 1's Cs jumped. Before that, the model equals the average. Part of the gain may be the model following that jump.
-- The last known Cs is a better forecast. This model is for comparing pulps.
+- The last known Cs is a better forecast.
+- Ranking pulps is not validated: with only the date and no chemistry, the same model does almost as well. Use it to choose questions and plant trials, not to choose between pulps.
 - 2026 Cs values are excluded because they look like targets.
 
 ## Questions for OCP

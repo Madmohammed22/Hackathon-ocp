@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 from cs_model.features import E1, RATIO
@@ -49,3 +50,21 @@ def test_last_value_is_the_previous_cs(toy):
 def test_unknown_client(toy, model):
     with pytest.raises(ValueError, match="a, b"):
         model.fit(toy).predict(toy.head(1).assign(client="zzz"))
+
+
+def test_coefficients_use_the_spread_inside_a_client():
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=80)
+    client = np.repeat(["a", "b"], 40)
+    table = pd.DataFrame({"client": client, "month": list(pd.period_range("2020-01", periods=40, freq="M")) * 2,
+                          "x": x + np.where(client == "b", 100, 0), "cs": 5 + 0.1 * x})
+    model = RidgeCs(["x"]).fit(table)
+    slope = model.predict(table.assign(x=table.x + 1))[0] - model.predict(table)[0]
+    inside = (table.x - table.groupby("client").x.transform("mean")).std()
+    assert model.coef_["x"] == pytest.approx(slope * inside, rel=1e-6)
+
+
+def test_ranges_are_kept_per_client(toy):
+    m = RidgeCs([E1, RATIO]).fit(toy)
+    client = toy.client.iloc[0]
+    assert m.client_ranges_.loc[client, (E1, "max")] == toy[toy.client == client][E1].max()

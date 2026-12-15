@@ -59,7 +59,7 @@ def coefficients(coef, path):
         ax.text(v + (pad if v >= 0 else -pad), i, f"{v:+.3f}", va="center", ha="left" if v >= 0 else "right",
                 fontsize=8, color=MUTED)
     ax.margins(x=0.15)
-    _style(ax, "Change in predicted Cs for one standard deviation more of each element", grid="x")
+    _style(ax, "Change in predicted Cs for a typical change of each element within a client (one standard deviation)", grid="x")
     _save(fig, path)
 
 

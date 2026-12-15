@@ -3,10 +3,12 @@ from itertools import combinations
 
 import numpy as np
 import pandas as pd
+from sklearn.covariance import LedoitWolf
 from sklearn.cross_decomposition import PLSRegression
 from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import ElasticNetCV, RidgeCV
+from sklearn.model_selection import KFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import FunctionTransformer, SplineTransformer, StandardScaler
 
@@ -16,6 +18,7 @@ from .models import ALPHAS, ClientMean, LastValue, LinearRef, RidgeCs, SklearnCs
 
 PERIODS = (PERIOD_A, PERIOD_B)
 MIN_GAIN = 1e-5
+FOLDS = 10
 
 
 def _mae(table, make_model, period) -> float:
@@ -105,6 +108,12 @@ def pair_interactions(table, features, periods=PERIODS) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["a", "b", "curve_A", "inter_A", "curve_B", "inter_B"])
 
 
+def confirmed_pairs(pairs, margin: float) -> pd.DataFrame:
+    """Pairs whose product beats both the squares model and the plain linear model, in both periods."""
+    good = [(pairs[f"inter_{p}"] > margin) & (pairs[f"curve_{p}"] + pairs[f"inter_{p}"] > margin) for p in "AB"]
+    return pairs[good[0] & good[1]]
+
+
 def forward_selection(table, features, before, max_features: int = 4) -> list:
     """Add the best element while it beats the client mean, using months before `before` only."""
     past = table[table.month < before]
@@ -119,3 +128,45 @@ def forward_selection(table, features, before, max_features: int = 4) -> list:
             break
         chosen, best = chosen + [element], mae
     return chosen
+
+
+def associations(table, features) -> pd.DataFrame:
+    """Spearman with Cs. `same_year` removes each client's yearly level; halves split it in time."""
+    def center(keys):
+        cols = [*features, "cs"]
+        return table[cols] - table.groupby(keys)[cols].transform("mean")
+
+    overall, same_year = center(["client"]), center(["client", table.month.dt.year])
+    months = sorted(table.month.unique())
+    first = table.month < months[len(months) // 2]
+    parts = {"overall": overall, "same_year": same_year,
+             "first_half": same_year[first], "second_half": same_year[~first]}
+    return pd.DataFrame([{"element": f, **{name: part[f].corr(part.cs, method="spearman")
+                                          for name, part in parts.items()}} for f in features])
+
+
+class Domain:
+    """Which profiles look like the training months (regularized Mahalanobis distance)."""
+
+    def __init__(self, features, quantile=0.99):
+        self.features, self.quantile = list(features), quantile
+
+    def fit(self, table):
+        x = table[self.features]
+        # The limit comes from rows left out of the fit: distances of fitted rows are too small.
+        left_out = []
+        for fit, rest in KFold(FOLDS, shuffle=True, random_state=0).split(x):
+            left_out.append(self._learn(x.iloc[fit])._distance(x.iloc[rest]))
+        self.limit_ = np.quantile(np.concatenate(left_out), self.quantile)
+        return self._learn(x)
+
+    def _learn(self, x):
+        self._prepare = _scaled().fit(x)
+        self._shape = LedoitWolf().fit(self._prepare.transform(x))
+        return self
+
+    def _distance(self, x) -> np.ndarray:
+        return self._shape.mahalanobis(self._prepare.transform(x))
+
+    def unusual(self, table) -> np.ndarray:
+        return self._distance(table[self.features]) > self.limit_

@@ -10,6 +10,7 @@ Scope: pulp chemistry → Cs. The blend optimizer is a separate project that wil
 - **Recommended main model: Ridge regression** on monthly median chemistry with a client effect. Main challenger: an aggregate-output Gaussian process (GP).
 - **Chemistry helps in one period only.** July 2024 – Dec 2025: MAE 0.052, against 0.065 for the brief's reference and 0.067 for the client mean. July 2023 – June 2024: Ridge equals the client mean (0.033), meaning it found no usable signal.
 - The last known Cs is more accurate than every chemistry model in the recent period (0.025) and slightly more accurate in the earlier one (0.031).
+- **All of the gain comes from April 2025 onward**, after client 1's Cs jumped in February 2025. Quarter by quarter, Ridge equals the client mean until then. Part of the gain may be the model following that jump through slowly drifting elements.
 - The honest status today is **"promising, not yet confirmed"**.
 
 ### Working rules taken from the context
@@ -126,13 +127,13 @@ Axis 02, MAE (lower is better). Each month is predicted using only earlier month
 |---|---|---|
 | Aggregate GP | 0.0330 | 0.0497 |
 | KME kernel ridge | 0.0329 | 0.0491 |
-| Elastic Net / PLS (2) | 0.0329 / 0.0343 | 0.0552 / 0.0536 |
+| Elastic Net / PLS (2) | 0.0330 / 0.0343 | 0.0560 / 0.0536 |
 | Additive splines (GAM-like) | 0.0330 | 0.0524 |
-| Gradient boosting / Random Forest | 0.0441 / 0.0342 | 0.0505 / 0.0507 |
+| Gradient boosting / Random Forest | 0.0427 / 0.0355 | 0.0510 / 0.0509 |
 
 **Ablation.** Removing **Element 11** raises the error by 0.0054 in period B. No other element exceeds 0.0013. In period A nothing matters, because Ridge uses almost no chemistry.
 
-**Interactions.** All 78 pairs were tested by comparing "additive + squares" with "additive + squares + product". **None gains more than 0.001 in both periods**, and the ranking of pairs barely agrees between them (correlation 0.14). No interaction is confirmed.
+**Interactions.** All 78 pairs were tested. A pair counts only if its product beats both the "additive + squares" model and the plain linear model by more than 0.001 in both periods. **None does.** No interaction is confirmed.
 
 **Forward selection**, redone before each period, picks Elements 6 and 7 for A and the ratio for B, and does not improve on the client mean (0.0331 and 0.0667). The selection is unstable, which is why the full 13-variable Ridge is preferred.
 
@@ -178,7 +179,7 @@ Never shuffle months or copy the monthly Cs onto daily rows: both leak informati
 | Input | One **monthly** profile (13 values) + client + axis |
 | Single analysis | Allowed only as "a month entirely like this profile"; not a validated per-sample prediction |
 | Output | Expected monthly Cs in the axis's own unit, a 90% interval, and warnings |
-| Warnings | Missing element, value outside the training range, unusual combination (regularized Mahalanobis distance above the 99th training percentile) |
+| Warnings | Missing element, value outside the training range, unusual combination (regularized Mahalanobis distance above the 99th percentile of left-out training rows) |
 
 The model does not need variances or quantiles, so it never has to invent them.
 
@@ -193,7 +194,7 @@ The model does not need variances or quantiles, so it never has to invent them.
 | Later | Stoichiometric model + correction | Needs confirmed identities and units |
 | Avoid | Deep learning | 111 examples are far too few |
 
-Axis 01 gets its own small Ridge. It beat the mean in 2023-07 → 2024-11 (0.0091 vs 0.0118) but not in 2022-07 → 2023-06 (0.0038 vs 0.0025).
+Axis 01 gets its own small Ridge. It beat the mean in 2023-07 → 2024-11 (0.0093 vs 0.0117) but not in 2022-07 → 2023-06 (0.0038 vs 0.0025).
 
 ## 9. Relations between elements
 

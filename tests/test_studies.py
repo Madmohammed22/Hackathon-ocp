@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from cs_model.features import A2_FEATURES
-from cs_model.studies import ablation, feature_comparison, forward_selection, pair_interactions
+from cs_model.studies import Domain, ablation, associations, confirmed_pairs, feature_comparison, forward_selection, pair_interactions
 
 P = (("2021-01", "2021-12"), ("2022-01", "2022-12"))
 
@@ -54,3 +54,33 @@ def test_feature_comparison_uses_the_same_rows_everywhere(clean_data):
     assert set(out.n_A) == {26} and set(out.n_B) == {54}
     assert out.mae_B["Ridge, median"] == pytest.approx(0.0521, abs=0.002)
     assert out.mae_B["Ridge, median + std"] > out.mae_B["Ridge, median"]
+
+
+@pytest.mark.realdata
+def test_associations_reproduce_spec(a2_table):
+    out = associations(a2_table, ["Element 11 (%)"]).iloc[0]
+    assert out[["overall", "same_year", "first_half", "second_half"]].tolist() == pytest.approx([0.54, 0.32, 0.13, 0.46], abs=0.02)
+
+
+def test_domain_flags_an_unusual_combination():
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=200)
+    t = pd.DataFrame({"x": x, "y": x + rng.normal(0, 0.05, 200)})
+    domain = Domain(["x", "y"]).fit(t)
+    assert domain.unusual(pd.DataFrame({"x": [1.5, 1.5], "y": [1.5, -1.5]})).tolist() == [False, True]
+
+
+def test_domain_rarely_flags_new_data_from_the_same_source():
+    names = [f"x{i}" for i in range(13)]
+    rates = []
+    for seed in range(8):
+        rng = np.random.default_rng(seed)
+        train, new = (pd.DataFrame(rng.normal(size=(n, 13)), columns=names) for n in (30, 1000))
+        rates.append(Domain(names).fit(train).unusual(new).mean())
+    assert np.mean(rates) < 0.05  # a limit taken from the fitted rows flags about 10%
+
+
+def test_pair_must_also_beat_the_simple_linear_model():
+    pairs = pd.DataFrame({"a": ["p", "q"], "b": ["r", "s"], "curve_A": [-0.006, 0.0], "inter_A": [0.002, 0.002],
+                          "curve_B": [0.0, 0.0], "inter_B": [0.003, 0.003]})
+    assert confirmed_pairs(pairs, 0.001).a.tolist() == ["q"]

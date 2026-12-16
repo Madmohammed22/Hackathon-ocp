@@ -1,0 +1,64 @@
+1. Data, element relationships and PCA
+
+Element names are anonymized, so these are my best guesses:
+
+┌───────────────┬──────────────────────┬─────────────────────────────────────────────────────────────────────────┐
+│    Element    │   Likely identity    │                                   Why                                   │
+├───────────────┼──────────────────────┼─────────────────────────────────────────────────────────────────────────┤
+│ 1 and 4       │ BPL and CaO          │ They move together (ρ ≈ 0.77–0.89).                                     │
+├───────────────┼──────────────────────┼─────────────────────────────────────────────────────────────────────────┤
+│ 5 total /     │ Silica, not CO₂ as   │ It falls when both BPL and CaO rise, and the brief lists "SiO₂          │
+│ reactive      │ the PDF says         │ réactive". This could explain the PDF's "surprising sign".              │
+├───────────────┼──────────────────────┼─────────────────────────────────────────────────────────────────────────┤
+│ 2             │ Cadmium              │ It is given in ppm and in mg/kg of Element 1.                           │
+├───────────────┼──────────────────────┼─────────────────────────────────────────────────────────────────────────┤
+│ 6 and 7       │ Fe / Al oxides       │ They move together on Axis 02 (ρ ≈ 0.56–0.86).                          │
+└───────────────┴──────────────────────┴─────────────────────────────────────────────────────────────────────────┘
+
+PCA on Axis 02, without duplicate columns:
+- PC1 (29–40% of variance): rich phosphate versus silica.
+- PC2: mostly Elements 6 and 7 for clients 1 and 2. The notebook shows Element 2 there because it is counted twice.
+- Use: it takes 6 components to reach 80%, so PCA is good for grouping pulp types but did not improve prediction.
+
+Data problems:
+- 2026 looks like targets, not measurements. All 33 Axis 02 values sit on a rounded grid, and on Axis 01 clients 2–6 are identical every month. I left 2026 out of the main test.
+- Axis 01 gaps: it has no 2025 Cs, and at least two values look wrong (6.76 and 3.56).
+- Cs looks rescaled, so don't apply the PDF's 1.75 coefficient directly.
+
+2. Inputs and outputs
+
+┌───────────────┬──────────────────────────────────────────────┬────────────────────────────────────────────────┐
+│     Model     │                    Input                     │                     Output                     │
+├───────────────┼──────────────────────────────────────────────┼────────────────────────────────────────────────┤
+│ A. Cs model   │ Monthly median chemistry + client            │ Cs for that client and month                   │
+│ (ML)          │                                              │                                                │
+├───────────────┼──────────────────────────────────────────────┼────────────────────────────────────────────────┤
+│ B. Optimizer  │ Source quality, costs, capacities, demand,   │ Tonnes per mine, layer and treatment: the      │
+│               │ client specs, model A                        │ "matrice de fabrication"                       │
+└───────────────┴──────────────────────────────────────────────┴────────────────────────────────────────────────┘
+
+You have data for A. For B, costs, capacities, tonnages and layer chemistry are missing, so they must come from OCP or be simulated.
+
+3. Best model
+
+Axis 02, predicting one month ahead, July 2024 to December 2025 (54 client-months):
+
+┌────────────────────────────────────┬──────────────────┐
+│               Model                │ Mean error (MAE) │
+├────────────────────────────────────┼──────────────────┤
+│ Last month's Cs (no chemistry)     │ 0.025            │
+├────────────────────────────────────┼──────────────────┤
+│ Gradient boosting / Random Forest  │ 0.051            │
+├────────────────────────────────────┼──────────────────┤
+│ Ridge                              │ 0.052            │
+├────────────────────────────────────┼──────────────────┤
+│ PLS                                │ 0.054            │
+├────────────────────────────────────┼──────────────────┤
+│ Brief's reference (BPL + CaO/P₂O₅) │ 0.065            │
+├────────────────────────────────────┼──────────────────┤
+│ Client average                     │ 0.067            │
+└────────────────────────────────────┴──────────────────┘
+
+- Why Ridge: it has about 20% less error than the brief's reference and is practically tied with the tree models. It is also linear, so it fits directly into the LP. Keep gradient boosting as a challenger.
+- Main weakness: last month's Cs predicts better, and adding chemistry to it did not help. Month-to-month changes in chemistry barely track changes in Cs.
+- What you can claim: chemistry helps compare pulp profiles, but this data doesn't prove that changing the pulp will change Cs. Say this to the jury before they find it.
